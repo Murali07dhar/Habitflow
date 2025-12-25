@@ -1,16 +1,46 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { initializeApp } from 'firebase/app';
-import { getAuth, onAuthStateChanged, signInAnonymously, signInWithCustomToken } from 'firebase/auth';
-import { getFirestore, collection, doc, setDoc, onSnapshot, updateDoc, deleteDoc, query, addDoc } from 'firebase/firestore';
-import { Plus, Check, Trash2, Calendar, Target, Award, Flame, BarChart3, TrendingUp, TrendingDown, LayoutGrid } from 'lucide-react';
+import { 
+  getAuth, 
+  onAuthStateChanged, 
+  signInWithPopup, 
+  GoogleAuthProvider, 
+  signOut 
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  doc, 
+  updateDoc, 
+  deleteDoc, 
+  query, 
+  addDoc, 
+  onSnapshot 
+} from 'firebase/firestore';
+import { 
+  Plus, Check, Trash2, LogOut, LayoutGrid, 
+  BarChart3, Flame, TrendingUp, Target, 
+  CheckCircle2, TrendingDown, LogIn 
+} from 'lucide-react';
 
-// --- Firebase Configuration ---
-const firebaseConfig = JSON.parse(__firebase_config);
+// --- 1. Your Specific Firebase Config ---
+const firebaseConfig = {
+  apiKey: "AIzaSyBAJYL5ETiVUbfBYQyzLEwvG5ACmPFZkjY",
+  authDomain: "tracker-30102.firebaseapp.com",
+  projectId: "tracker-30102",
+  storageBucket: "tracker-30102.firebasestorage.app",
+  messagingSenderId: "40621810998",
+  appId: "1:40621810998:web:11c8918506f8e82887ff97"
+};
+
+// --- 2. Initialize Firebase Services ---
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
-const appId = typeof __app_id !== 'undefined' ? __app_id : 'weekly-habit-tracker-v2';
+const googleProvider = new GoogleAuthProvider();
 
+// Constants
+const appId = 'weekly-habit-tracker-v2'; // Collection path namespace
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 const App = () => {
@@ -20,34 +50,40 @@ const App = () => {
   const [newHabitName, setNewHabitName] = useState('');
   const [isAdding, setIsAdding] = useState(false);
   const [selectedDay, setSelectedDay] = useState(new Date().getDay() === 0 ? 6 : new Date().getDay() - 1);
-  const [activeTab, setActiveTab] = useState('schedule'); // 'schedule' or 'analytics'
+  const [activeTab, setActiveTab] = useState('schedule'); 
 
-  // --- Auth Logic ---
+  // --- Auth Logic: Listen for User State ---
   useEffect(() => {
-    const initAuth = async () => {
-      try {
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          await signInWithCustomToken(auth, __initial_auth_token);
-        } else {
-          await signInAnonymously(auth);
-        }
-      } catch (error) {
-        console.error("Auth error:", error);
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      if (!currentUser) {
+        setHabits([]); // Clear data on logout
+        setLoading(false);
       }
-    };
-    initAuth();
-
-    const unsubscribe = onAuthStateChanged(auth, (u) => {
-      setUser(u);
-      if (!u) setLoading(false);
     });
     return () => unsubscribe();
   }, []);
 
-  // --- Firestore Data Sync ---
+  // --- Auth Actions ---
+  const handleLogin = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      console.error("Login failed:", error);
+      alert("Login failed. Check console for details.");
+    }
+  };
+
+  const handleLogout = async () => {
+    await signOut(auth);
+  };
+
+  // --- Firestore: Real-time Data Sync ---
   useEffect(() => {
     if (!user) return;
 
+    setLoading(true);
+    // Path: artifacts -> appId -> users -> UID -> habits
     const habitsRef = collection(db, 'artifacts', appId, 'users', user.uid, 'habits');
     const q = query(habitsRef);
 
@@ -59,7 +95,7 @@ const App = () => {
       setHabits(habitsData);
       setLoading(false);
     }, (error) => {
-      console.error("Firestore error:", error);
+      console.error("Firestore Error:", error);
       setLoading(false);
     });
 
@@ -71,11 +107,8 @@ const App = () => {
     let streak = 0;
     if (!checks) return 0;
     for (let i = checks.length - 1; i >= 0; i--) {
-      if (checks[i]) {
-        streak++;
-      } else {
-        break;
-      }
+      if (checks[i]) streak++;
+      else break;
     }
     return streak;
   };
@@ -90,22 +123,28 @@ const App = () => {
       return { ...h, streak, consistency, completed, total };
     });
 
+    const weeklyProgress = DAYS.map(day => {
+      const dayHabits = data.filter(h => h.day === day);
+      const completed = dayHabits.reduce((acc, h) => acc + (h.checks[h.checks.length - 1] ? 1 : 0), 0);
+      return { day, completed, total: dayHabits.length };
+    });
+
     return {
       byConsistency: [...data].sort((a, b) => b.consistency - a.consistency),
       byStreak: [...data].sort((a, b) => b.streak - a.streak),
       lowestStreak: [...data].sort((a, b) => a.streak - b.streak),
       overallAverage: data.length > 0 
         ? Math.round(data.reduce((acc, curr) => acc + curr.consistency, 0) / data.length)
-        : 0
+        : 0,
+      weeklyProgress
     };
   }, [habits]);
 
-  // --- Filtered Habits for Selected Day ---
   const currentDayHabits = useMemo(() => {
     return habits.filter(h => h.day === DAYS[selectedDay]);
   }, [habits, selectedDay]);
 
-  // --- Habit Actions ---
+  // --- CRUD Actions ---
   const addHabit = async (e) => {
     if (e) e.preventDefault();
     if (!newHabitName.trim() || !user) return;
@@ -166,6 +205,7 @@ const App = () => {
     }
   };
 
+  // --- Render Loading State ---
   if (loading) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
@@ -174,6 +214,34 @@ const App = () => {
     );
   }
 
+  // --- Render Login Screen (if not authenticated) ---
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-3xl shadow-xl p-8 text-center border border-slate-100">
+          <div className="w-20 h-20 bg-indigo-50 rounded-full flex items-center justify-center mx-auto mb-6 text-indigo-600">
+            <Target size={40} />
+          </div>
+          <h1 className="text-3xl font-bold text-slate-800 mb-2">Weekly Flow</h1>
+          <p className="text-slate-500 mb-8">
+            Track your habits, build consistency, and analyze your progress with data stored securely in the cloud.
+          </p>
+          <button 
+            onClick={handleLogin}
+            className="w-full flex items-center justify-center gap-3 bg-indigo-600 text-white py-4 rounded-xl font-bold hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-200"
+          >
+            <LogIn size={20} />
+            Sign in with Google
+          </button>
+          <p className="text-xs text-slate-400 mt-6">
+            Secure authentication powered by Firebase
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // --- Render Main App (if authenticated) ---
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 font-sans p-4 md:p-8 pb-20">
       <div className="max-w-4xl mx-auto">
@@ -181,22 +249,33 @@ const App = () => {
         <header className="mb-8 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <h1 className="text-3xl font-bold tracking-tight text-slate-800">Weekly Flow</h1>
-            <p className="text-slate-500 mt-1">Data-driven consistency.</p>
+            <p className="text-slate-500 mt-1">Welcome back, {user.displayName?.split(' ')[0] || 'User'}</p>
           </div>
-          <div className="flex bg-white p-1.5 rounded-2xl shadow-sm border border-slate-100">
+          
+          <div className="flex flex-wrap gap-2 items-center">
+            <div className="flex bg-white p-1 rounded-xl shadow-sm border border-slate-100">
+              <button 
+                onClick={() => setActiveTab('schedule')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all text-sm ${activeTab === 'schedule' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-600'}`}
+              >
+                <LayoutGrid size={16} />
+                Schedule
+              </button>
+              <button 
+                onClick={() => setActiveTab('analytics')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all text-sm ${activeTab === 'analytics' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-600'}`}
+              >
+                <BarChart3 size={16} />
+                Analytics
+              </button>
+            </div>
+            
             <button 
-              onClick={() => setActiveTab('schedule')}
-              className={`flex items-center gap-2 px-6 py-2 rounded-xl font-bold transition-all ${activeTab === 'schedule' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100' : 'text-slate-400 hover:text-slate-600'}`}
+              onClick={handleLogout}
+              className="p-3 bg-white text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-xl shadow-sm border border-slate-100 transition-all"
+              title="Sign Out"
             >
-              <LayoutGrid size={18} />
-              Schedule
-            </button>
-            <button 
-              onClick={() => setActiveTab('analytics')}
-              className={`flex items-center gap-2 px-6 py-2 rounded-xl font-bold transition-all ${activeTab === 'analytics' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100' : 'text-slate-400 hover:text-slate-600'}`}
-            >
-              <BarChart3 size={18} />
-              Analytics
+              <LogOut size={18} />
             </button>
           </div>
         </header>
@@ -205,23 +284,32 @@ const App = () => {
           <>
             {/* Day Selector */}
             <div className="flex overflow-x-auto gap-2 pb-6 scrollbar-hide">
-              {DAYS.map((day, idx) => (
-                <button
-                  key={day}
-                  onClick={() => setSelectedDay(idx)}
-                  className={`
-                    flex-shrink-0 px-5 py-3 rounded-2xl font-bold transition-all border-2
-                    ${selectedDay === idx 
-                      ? 'bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-100' 
-                      : 'bg-white border-white text-slate-500 hover:border-slate-200'}
-                  `}
-                >
-                  <span className="block text-[10px] uppercase tracking-widest opacity-70">
-                    {day.substring(0, 3)}
-                  </span>
-                  {day}
-                </button>
-              ))}
+              {DAYS.map((day, idx) => {
+                const dayProgress = habitAnalytics.weeklyProgress[idx];
+                const isAllDone = dayProgress.total > 0 && dayProgress.completed === dayProgress.total;
+                return (
+                  <button
+                    key={day}
+                    onClick={() => setSelectedDay(idx)}
+                    className={`
+                      flex-shrink-0 px-5 py-3 rounded-2xl font-bold transition-all border-2 relative
+                      ${selectedDay === idx 
+                        ? 'bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-100' 
+                        : isAllDone ? 'bg-emerald-50 border-emerald-100 text-emerald-600' : 'bg-white border-white text-slate-500 hover:border-slate-200'}
+                    `}
+                  >
+                    <span className="block text-[10px] uppercase tracking-widest opacity-70">
+                      {day.substring(0, 3)}
+                    </span>
+                    {day}
+                    {isAllDone && (
+                      <div className="absolute -top-1 -right-1 bg-emerald-500 text-white rounded-full p-0.5 shadow-sm">
+                        <CheckCircle2 size={12} />
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
             {/* Current Day Label */}
@@ -242,7 +330,7 @@ const App = () => {
                 return (
                   <div 
                     key={habit.id}
-                    className="group bg-white rounded-2xl p-5 shadow-sm border border-slate-100 transition-all hover:shadow-md animate-in fade-in slide-in-from-right-2"
+                    className="group bg-white rounded-2xl p-5 shadow-sm border border-slate-100 transition-all hover:shadow-md"
                   >
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                       <div className="flex-1 min-w-0">
